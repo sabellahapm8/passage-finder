@@ -1,0 +1,63 @@
+"""Tests for Passage Finder. Run with: python3 -m unittest -v"""
+
+import unittest
+
+from passage_finder import find_passages, split_paragraphs, tokenize
+
+DOCUMENT = """The city library opens at nine in the morning and closes at eight in the evening on weekdays.
+
+Refunds are available within thirty days of purchase. To request a refund, keep your receipt and contact the support team with your order number.
+
+The hiking trail starts behind the visitor center and climbs two hundred meters to a viewpoint over the lake.
+
+Our support team answers email within one business day. For urgent billing questions, call the phone number on your invoice."""
+
+
+class TokenizeTests(unittest.TestCase):
+    def test_removes_stop_words_and_lowercases(self):
+        self.assertEqual(tokenize("What is the Refund Policy?"), ["refund", "policy"])
+
+    def test_empty_text(self):
+        self.assertEqual(tokenize(""), [])
+
+
+class SplitParagraphsTests(unittest.TestCase):
+    def test_splits_on_blank_lines(self):
+        self.assertEqual(len(split_paragraphs(DOCUMENT)), 4)
+
+    def test_ignores_extra_blank_lines(self):
+        self.assertEqual(split_paragraphs("\n\nHello.\n\n\nWorld.\n"), ["Hello.", "World."])
+
+
+class FindPassagesTests(unittest.TestCase):
+    def test_most_relevant_paragraph_ranks_first(self):
+        results = find_passages(DOCUMENT, "How do I request a refund?")
+        self.assertTrue(results)
+        self.assertEqual(results[0].paragraph, 2)
+        self.assertIn("refund", results[0].matched_terms)
+
+    def test_scores_are_between_zero_and_one_and_sorted(self):
+        results = find_passages(DOCUMENT, "support team contact", top_k=4)
+        scores = [r.score for r in results]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertTrue(all(0 < s <= 1 for s in scores))
+
+    def test_top_k_limits_results(self):
+        results = find_passages(DOCUMENT, "support", top_k=1)
+        self.assertEqual(len(results), 1)
+
+    def test_no_match_returns_empty(self):
+        self.assertEqual(find_passages(DOCUMENT, "quantum entanglement"), [])
+
+    def test_empty_document_returns_empty(self):
+        self.assertEqual(find_passages("", "anything"), [])
+
+    def test_empty_question_returns_empty(self):
+        self.assertEqual(find_passages(DOCUMENT, "   "), [])
+
+    def test_stop_word_only_question_returns_empty(self):
+        self.assertEqual(find_passages(DOCUMENT, "what is the"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

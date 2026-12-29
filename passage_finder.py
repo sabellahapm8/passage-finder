@@ -1,0 +1,151 @@
+"""Passage Finder: find the most relevant passages in a document for a question.
+
+A small, dependency-free TF-IDF search tool. It is a classic information
+retrieval method, not a large language model: it ranks the paragraphs of a
+document by how well their wording matches your question, and cites the
+paragraph number so you can verify every result in the original text.
+
+Everything runs locally. No document ever leaves your machine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass
+
+STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for",
+    "from", "how", "in", "is", "it", "of", "on", "or", "that", "the",
+    "this", "to", "was", "what", "when", "where", "which", "who", "why",
+    "with",
+}
+
+TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+
+
+@dataclass
+class Passage:
+    """One ranked paragraph from the document."""
+
+    paragraph: int  # 1-based paragraph number in the original document
+    score: float  # cosine similarity, 0..1
+    text: str
+    matched_terms: list[str]
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase word tokens with common English stop words removed."""
+    return [t for t in TOKEN_RE.findall(text.lower()) if t not in STOP_WORDS]
+
+
+def split_paragraphs(document: str) -> list[str]:
+    """Split a document into non-empty paragraphs on blank lines."""
+    return [p.strip() for p in re.split(r"\n\s*\n", document) if p.strip()]
+
+
+def find_passages(document: str, question: str, top_k: int = 3) -> list[Passage]:
+    """Rank document paragraphs by TF-IDF cosine similarity to the question.
+
+    Returns at most ``top_k`` passages with a positive score, best first.
+    Returns an empty list when the document or question has no usable terms,
+    or when nothing in the document matches the question.
+    """
+    paragraphs = split_paragraphs(document)
+    query_terms = tokenize(question)
+    if not paragraphs or not query_terms or top_k < 1:
+        return []
+
+    doc_tokens = [tokenize(p) for p in paragraphs]
+    n_docs = len(paragraphs)
+
+    # Inverse document frequency with +1 smoothing.
+    doc_freq: Counter[str] = Counter()
+    for tokens in doc_tokens:
+        doc_freq.update(set(tokens))
+
+    def idf(term: str) -> float:
+        return math.log((n_docs + 1) / (doc_freq.get(term, 0) + 1)) + 1.0
+
+    def vector(tokens: list[str]) -> dict[str, float]:
+        counts = Counter(tokens)
+        total = max(len(tokens), 1)
+        return {term: (count / total) * idf(term) for term, count in counts.items()}
+
+    query_vec = vector(query_terms)
+    query_norm = math.sqrt(sum(v * v for v in query_vec.values()))
+    if query_norm == 0:
+        return []
+
+    results: list[Passage] = []
+    for index, tokens in enumerate(doc_tokens):
+        if not tokens:
+            continue
+        doc_vec = vector(tokens)
+        doc_norm = math.sqrt(sum(v * v for v in doc_vec.values()))
+        if doc_norm == 0:
+            continue
+        shared = set(query_vec) & set(doc_vec)
+        if not shared:
+            continue
+        dot = sum(query_vec[t] * doc_vec[t] for t in shared)
+        score = dot / (query_norm * doc_norm)
+        if score > 0:
+            results.append(
+                Passage(
+                    paragraph=index + 1,
+                    score=round(score, 4),
+                    text=paragraphs[index],
+                    matched_terms=sorted(shared),
+                )
+            )
+
+    results.sort(key=lambda p: (-p.score, p.paragraph))
+    return results[:top_k]
+
+
+def format_text(question: str, passages: list[Passage]) -> str:
+    lines = [f"Question: {question}", ""]
+    if not passages:
+        lines.append("No matching passages found. Try different keywords.")
+        return "\n".join(lines)
+    for rank, passage in enumerate(passages, start=1):
+        lines.append(
+            f"{rank}. Paragraph {passage.paragraph} "
+            f"(score {passage.score:.4f}, matched: {', '.join(passage.matched_terms)})"
+        )
+        lines.append(f"   {passage.text}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Find the most relevant passages in a document for a question."
+    )
+    parser.add_argument("file", nargs="?", help="Text file to search (default: stdin)")
+    parser.add_argument("-q", "--question", required=True, help="Your question")
+    parser.add_argument("-k", "--top", type=int, default=3, help="Passages to return")
+    parser.add_argument("--json", action="store_true", help="Output JSON")
+    args = parser.parse_args(argv)
+
+    if args.file:
+        with open(args.file, encoding="utf-8") as handle:
+            document = handle.read()
+    else:
+        document = sys.stdin.read()
+
+    passages = find_passages(document, args.question, top_k=args.top)
+    if args.json:
+        print(json.dumps([p.__dict__ for p in passages], indent=2, ensure_ascii=False))
+    else:
+        print(format_text(args.question, passages))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
