@@ -1,10 +1,16 @@
 # Passage Finder
 
-**Find the answer inside any document — with citations you can verify.**
+**Find the answer inside any document — with sentence-level citations you can verify.**
 
-Paste a document, ask a question, and Passage Finder returns the most relevant paragraphs, each cited by paragraph number. It runs entirely on your own machine: no uploads, no API keys, no dependencies.
+Paste a document, ask a question, and Passage Finder returns the most relevant passages, each cited to the exact sentence (for example `[P2.S2]` = paragraph 2, sentence 2). It runs entirely on your own machine: no uploads, no API keys, no dependencies.
 
 ▶ **Live demo:** https://huggingface.co/spaces/sabellahapm8/passage-finder
+
+## What's new in v0.2
+
+- **Sentence-level citations.** Results now pinpoint the best-matching sentence inside each paragraph, shown as `[P<paragraph>.S<sentence>]`, instead of only naming the paragraph.
+- **Memory-note export.** `--memory-note` (CLI) or **Download memory note** (demo) saves results as a compact, structured Markdown note with five traceable fields per result: question, citation, matched terms, score, and the verbatim excerpt — so anything you save can be checked against the source later. See [`memory-note-example.md`](memory-note-example.md).
+- JSON output now includes the `citation` field.
 
 ## Why
 
@@ -16,7 +22,7 @@ Unlike a chatbot, it never invents an answer. It shows you the exact source text
 
 ### In the browser
 
-Open the [live demo](https://huggingface.co/spaces/sabellahapm8/passage-finder), paste your document (or load a `.txt` / `.md` file), type a question, and click **Find passages**. A sample document is preloaded so you can try it in one click. You can download the results as a Markdown report.
+Open the [live demo](https://huggingface.co/spaces/sabellahapm8/passage-finder), paste your document (or load a `.txt` / `.md` file), type a question, and click **Find passages**. A sample document is preloaded so you can try it in one click. You can download the results as a Markdown report or as a structured memory note.
 
 ### Command line (Python 3.9+, no dependencies)
 
@@ -29,11 +35,17 @@ Output:
 ```text
 Question: How do I request a refund?
 
-1. Paragraph 2 (score 0.1836, matched: refund, request)
-   Refunds are available within thirty days of purchase. To request a refund, keep your receipt and contact the support team with your order number. Approved refunds are paid back to the original payment method within five business days.
+1. [P2.S2] Paragraph 2, sentence 2 (score 0.1836, matched: refund, request)
+   To request a refund, keep your receipt and contact the support team with your order number.
 ```
 
-Options: `--top N` controls how many passages are returned, `--json` outputs machine-readable JSON, and omitting the file reads the document from stdin.
+Save a traceable memory note instead:
+
+```bash
+python3 passage_finder.py sample_document.txt --question "How do I request a refund?" --memory-note
+```
+
+Options: `--top N` controls how many passages are returned, `--json` outputs machine-readable JSON (including `citation`), `--memory-note` outputs the structured Markdown note, and omitting the file reads the document from stdin.
 
 ## How it works
 
@@ -42,14 +54,15 @@ Passage Finder uses **TF-IDF cosine similarity**, a classic information-retrieva
 1. The document is split into paragraphs.
 2. Each paragraph and your question become TF-IDF term vectors (common English stop words removed).
 3. Paragraphs are ranked by cosine similarity to the question, with matched terms listed for transparency.
+4. Inside each ranked paragraph, the sentence matching your question most densely is pinpointed for the `[P.S]` citation (light suffix matching lets "open" match "opens").
 
-The web demo (`index.html`) implements the same algorithm in plain JavaScript; the Python version is a small CLI around the same logic.
+The web demo (`index.html`) implements the same algorithm in plain JavaScript and produces identical scores and citations; the Python version is a small CLI around the same logic.
 
 ## Honest limitations
 
 - This is keyword-based retrieval, **not a large language model**. It finds passages that share wording with your question; it does not understand synonyms deeply or generate answers. If a document says "reimbursement" and you ask about "refunds", add both words to your question.
 - Tokenization is tuned for English text.
-- Paragraphs are the unit of retrieval, so very long paragraphs return more text than you may need.
+- Paragraphs are the unit of retrieval; the sentence citation pinpoints the best-matching sentence, but ranking is still paragraph-level.
 
 ## Tests
 
@@ -57,12 +70,8 @@ The web demo (`index.html`) implements the same algorithm in plain JavaScript; t
 python3 -m unittest -v
 ```
 
-The test suite covers ranking correctness, score ordering, top-k limits, and empty/no-match edge cases.
-
-## Privacy
-
-Everything runs locally — in your browser for the demo, on your machine for the CLI. Your documents are never sent anywhere.
+The 14 tests cover ranking correctness, sentence citations, memory-note export, score ordering, top-k limits, and empty/no-match edge cases.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [`LICENSE`](LICENSE).

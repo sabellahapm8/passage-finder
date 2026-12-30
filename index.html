@@ -36,7 +36,7 @@
 <body>
 <main>
   <h1>🔎 Passage Finder</h1>
-  <p class="sub">Paste a document, ask a question, and get the most relevant passages back — each cited by paragraph number so you can verify it in the original text. Everything runs locally in your browser; your document is never uploaded.</p>
+  <p class="sub">Paste a document, ask a question, and get the most relevant passages back — each cited to the exact sentence (like [P2.S2]) so you can verify it in the original text. Everything runs locally in your browser; your document is never uploaded.</p>
 
   <section class="card">
     <label for="doc">1. Your document</label>
@@ -61,6 +61,7 @@
     <div id="out" aria-live="polite"></div>
     <div class="row" style="margin-top:14px">
       <button class="secondary" id="download" type="button">Download report (.md)</button>
+      <button class="secondary" id="memory" type="button">Download memory note (.md)</button>
       <button class="secondary" id="copy" type="button">Copy results</button>
       <button class="secondary" id="sample" type="button">Restore sample</button>
     </div>
@@ -93,6 +94,30 @@ function tokenize(text) {
 function paragraphs(doc) {
   return doc.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
 }
+function splitSentences(paragraph) {
+  return (paragraph.trim().match(/[^.!?]+(?:[.!?]+|$)/g) || []).map(x => x.trim()).filter(Boolean);
+}
+function stem(term) {
+  for (const suffix of ["ing", "ed", "es", "s"]) {
+    if (term.endsWith(suffix) && term.length - suffix.length >= 3) return term.slice(0, -suffix.length);
+  }
+  return term;
+}
+function bestSentence(paragraph, queryTerms) {
+  const sentences = splitSentences(paragraph).length ? splitSentences(paragraph) : [paragraph.trim()];
+  const query = new Set(queryTerms.map(stem));
+  let best = null;
+  sentences.forEach((sentence, index) => {
+    const tokens = tokenize(sentence);
+    const hits = new Set(tokens.map(stem).filter(t => query.has(t))).size;
+    const density = hits / Math.max(tokens.length, 1);
+    const key = [hits, density, -index];
+    if (!best || key[0] > best.key[0] || (key[0] === best.key[0] && (key[1] > best.key[1] || (key[1] === best.key[1] && key[2] > best.key[2])))) {
+      best = { key, sentence: index + 1, sentenceText: sentence };
+    }
+  });
+  return best;
+}
 function findPassages(doc, question, topK) {
   const paras = paragraphs(doc), qTerms = tokenize(question);
   if (!paras.length || !qTerms.length) return [];
@@ -118,7 +143,7 @@ function findPassages(doc, question, topK) {
     let dot = 0; const shared = [];
     qVec.forEach((v, t) => { if (dVec.has(t)) { dot += v * dVec.get(t); shared.push(t); } });
     const score = dot / (qNorm * dNorm);
-    if (score > 0) results.push({ paragraph: i + 1, score, text: paras[i], matched: shared.sort() });
+    if (score > 0) { const b = bestSentence(paras[i], qTerms); results.push({ paragraph: i + 1, sentence: b.sentence, sentenceText: b.sentenceText, citation: 'P' + (i + 1) + '.S' + b.sentence, score, text: paras[i], matched: shared.sort() }); }
   });
   return results.sort((a, b) => b.score - a.score || a.paragraph - b.paragraph).slice(0, topK);
 }
@@ -141,9 +166,9 @@ function run() {
     return;
   }
   out.innerHTML = lastResults.map((r, i) =>
-    '<div class="result"><div class="meta"><span><strong>#' + (i + 1) + ' · Paragraph ' + r.paragraph + '</strong></span><span>relevance ' + r.score.toFixed(4) + '</span></div>' +
+    '<div class="result"><div class="meta"><span><strong>#' + (i + 1) + ' · [' + r.citation + '] Paragraph ' + r.paragraph + ', sentence ' + r.sentence + '</strong></span><span>relevance ' + r.score.toFixed(4) + '</span></div>' +
     '<div class="bar"><i style="width:' + Math.round(r.score * 100) + '%"></i></div>' +
-    '<div>' + highlight(r.text, r.matched) + '</div>' +
+    '<div><strong>' + highlight(r.sentenceText, r.matched) + '</strong></div><div style="margin-top:8px;color:var(--muted)">' + highlight(r.text, r.matched) + '</div>' +
     '<div class="terms">matched: ' + esc(r.matched.join(", ")) + '</div></div>'
   ).join("");
 }
@@ -151,9 +176,27 @@ function report() {
   const lines = ["# Passage Finder report", "", "**Question:** " + lastQuestion, ""];
   if (!lastResults.length) lines.push("No matching passages found.");
   lastResults.forEach((r, i) => {
-    lines.push("## " + (i + 1) + ". Paragraph " + r.paragraph + " (relevance " + r.score.toFixed(4) + ")", "", "> " + r.text, "", "Matched terms: " + r.matched.join(", "), "");
+    lines.push("## " + (i + 1) + ". [" + r.citation + "] Paragraph " + r.paragraph + ", sentence " + r.sentence + " (relevance " + r.score.toFixed(4) + ")", "", "> " + r.sentenceText, "", "Full paragraph: " + r.text, "", "Matched terms: " + r.matched.join(", "), "");
   });
   return lines.join("\n");
+}
+function memoryNote() {
+  const lines = ["# Memory note", "", "- **Question:** " + lastQuestion];
+  if (!lastResults.length) lines.push("- **Result:** No matching passages found.");
+  lastResults.forEach(r => {
+    lines.push("", "## [" + r.citation + "]",
+      "- **Citation:** Paragraph " + r.paragraph + ", sentence " + r.sentence,
+      "- **Matched terms:** " + r.matched.join(", "),
+      "- **Score:** " + r.score.toFixed(4),
+      "- **Excerpt:** " + r.sentenceText);
+  });
+  return lines.join("\n");
+}
+function downloadText(name, text) {
+  const blob = new Blob([text], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  URL.revokeObjectURL(a.href);
 }
 $("run").addEventListener("click", run);
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
@@ -163,12 +206,8 @@ $("file").addEventListener("change", e => {
   const file = e.target.files[0]; if (!file) return;
   file.text().then(text => { $("doc").value = text; updateStats(); run(); });
 });
-$("download").addEventListener("click", () => {
-  const blob = new Blob([report()], { type: "text/markdown" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "passage-finder-report.md"; a.click();
-  URL.revokeObjectURL(a.href);
-});
+$("download").addEventListener("click", () => downloadText("passage-finder-report.md", report()));
+$("memory").addEventListener("click", () => downloadText("memory-note.md", memoryNote()));
 $("copy").addEventListener("click", () => navigator.clipboard.writeText(report()));
 $("doc").value = SAMPLE;
 updateStats();

@@ -2,7 +2,7 @@
 
 import unittest
 
-from passage_finder import find_passages, split_paragraphs, tokenize
+from passage_finder import find_passages, format_memory_note, split_paragraphs, split_sentences, tokenize
 
 DOCUMENT = """The city library opens at nine in the morning and closes at eight in the evening on weekdays.
 
@@ -57,6 +57,25 @@ class FindPassagesTests(unittest.TestCase):
 
     def test_stop_word_only_question_returns_empty(self):
         self.assertEqual(find_passages(DOCUMENT, "what is the"), [])
+
+
+class SentenceCitationTests(unittest.TestCase):
+    def test_split_sentences(self):
+        self.assertEqual(
+            split_sentences("First one. Second one! Third?"),
+            ["First one.", "Second one!", "Third?"],
+        )
+
+    def test_citation_points_to_best_sentence(self):
+        results = find_passages(DOCUMENT, "How do I request a refund?")
+        self.assertEqual(results[0].citation, "P2.S2")
+        self.assertIn("request a refund", results[0].sentence_text)
+
+    def test_memory_note_has_five_traceable_fields(self):
+        results = find_passages(DOCUMENT, "How do I request a refund?")
+        note = format_memory_note("How do I request a refund?", results)
+        for field in ("**Question:**", "[P2.S2]", "**Matched terms:**", "**Score:**", "**Excerpt:**"):
+            self.assertIn(field, note)
 
 
 if __name__ == "__main__":

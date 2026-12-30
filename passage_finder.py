@@ -36,11 +36,52 @@ class Passage:
     score: float  # cosine similarity, 0..1
     text: str
     matched_terms: list[str]
+    sentence: int = 1  # 1-based sentence number within the paragraph
+    sentence_text: str = ""  # the best-matching sentence, verbatim
+
+    @property
+    def citation(self) -> str:
+        """Compact, verifiable citation, e.g. ``P2.S1``."""
+        return f"P{self.paragraph}.S{self.sentence}"
 
 
 def tokenize(text: str) -> list[str]:
     """Lowercase word tokens with common English stop words removed."""
     return [t for t in TOKEN_RE.findall(text.lower()) if t not in STOP_WORDS]
+
+
+def split_sentences(paragraph: str) -> list[str]:
+    """Split a paragraph into sentences, keeping terminal punctuation."""
+    parts = re.findall(r"[^.!?]+(?:[.!?]+|$)", paragraph.strip())
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _stem(term: str) -> str:
+    """Very light suffix stripping, used only to pick the cited sentence.
+
+    Lets ``open`` match ``opens`` and ``Sundays`` match ``Sunday`` without
+    changing the TF-IDF paragraph scores.
+    """
+    for suffix in ("ing", "ed", "es", "s"):
+        if term.endswith(suffix) and len(term) - len(suffix) >= 3:
+            return term[: -len(suffix)]
+    return term
+
+
+def best_sentence(paragraph: str, query_terms: list[str]) -> tuple[int, str]:
+    """Return (1-based index, text) of the sentence matching the query best."""
+    sentences = split_sentences(paragraph) or [paragraph.strip()]
+    query = {_stem(term) for term in query_terms}
+    scored = []
+    for index, sentence in enumerate(sentences):
+        tokens = tokenize(sentence)
+        hits = len(query & {_stem(t) for t in tokens})
+        # Pinpoint citations favour the densest matching sentence on ties,
+        # so a short specific sentence beats a long general one.
+        density = hits / max(len(tokens), 1)
+        scored.append((hits, density, -index, index, sentence))
+    _, _, _, index, sentence = max(scored)
+    return index + 1, sentence
 
 
 def split_paragraphs(document: str) -> list[str]:
@@ -95,12 +136,15 @@ def find_passages(document: str, question: str, top_k: int = 3) -> list[Passage]
         dot = sum(query_vec[t] * doc_vec[t] for t in shared)
         score = dot / (query_norm * doc_norm)
         if score > 0:
+            sentence_no, sentence_text = best_sentence(paragraphs[index], query_terms)
             results.append(
                 Passage(
                     paragraph=index + 1,
                     score=round(score, 4),
                     text=paragraphs[index],
                     matched_terms=sorted(shared),
+                    sentence=sentence_no,
+                    sentence_text=sentence_text,
                 )
             )
 
@@ -115,12 +159,36 @@ def format_text(question: str, passages: list[Passage]) -> str:
         return "\n".join(lines)
     for rank, passage in enumerate(passages, start=1):
         lines.append(
-            f"{rank}. Paragraph {passage.paragraph} "
+            f"{rank}. [{passage.citation}] Paragraph {passage.paragraph}, "
+            f"sentence {passage.sentence} "
             f"(score {passage.score:.4f}, matched: {', '.join(passage.matched_terms)})"
         )
-        lines.append(f"   {passage.text}")
+        lines.append(f"   {passage.sentence_text or passage.text}")
         lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def format_memory_note(question: str, passages: list[Passage]) -> str:
+    """Export results as a structured, traceable memory note (Markdown).
+
+    Five fields per result -- question, citation, matched terms, score and
+    verbatim excerpt -- so a saved note stays compact yet every claim can
+    be checked against the original document.
+    """
+    lines = ["# Memory note", "", f"- **Question:** {question}"]
+    if not passages:
+        lines.append("- **Result:** No matching passages found.")
+        return "\n".join(lines)
+    for passage in passages:
+        lines += [
+            "",
+            f"## [{passage.citation}]",
+            f"- **Citation:** Paragraph {passage.paragraph}, sentence {passage.sentence}",
+            f"- **Matched terms:** {', '.join(passage.matched_terms)}",
+            f"- **Score:** {passage.score:.4f}",
+            f"- **Excerpt:** {passage.sentence_text or passage.text}",
+        ]
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-q", "--question", required=True, help="Your question")
     parser.add_argument("-k", "--top", type=int, default=3, help="Passages to return")
     parser.add_argument("--json", action="store_true", help="Output JSON")
+    parser.add_argument(
+        "--memory-note", action="store_true",
+        help="Output a structured Markdown memory note with sentence citations",
+    )
     args = parser.parse_args(argv)
 
     if args.file:
@@ -140,8 +212,11 @@ def main(argv: list[str] | None = None) -> int:
         document = sys.stdin.read()
 
     passages = find_passages(document, args.question, top_k=args.top)
-    if args.json:
-        print(json.dumps([p.__dict__ for p in passages], indent=2, ensure_ascii=False))
+    if args.memory_note:
+        print(format_memory_note(args.question, passages))
+    elif args.json:
+        rows = [{**p.__dict__, "citation": p.citation} for p in passages]
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
     else:
         print(format_text(args.question, passages))
     return 0
