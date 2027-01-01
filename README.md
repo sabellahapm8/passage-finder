@@ -6,6 +6,10 @@ Paste a document, ask a question, and Passage Finder returns the most relevant p
 
 ▶ **Live demo:** https://huggingface.co/spaces/sabellahapm8/passage-finder
 
+## What's new in v0.3
+
+- **Search several documents at once.** Pass multiple files to the CLI (`python3 passage_finder.py notes.txt policy.md --question "..."`) or select several `.txt` / `.md` files in the demo. Citations then name the source file, e.g. `[policy.md:P2.S2]`, and paragraph numbers restart in each file. IDF is computed across all documents together, so scores stay comparable between files. A single document keeps the short `[P2.S2]` form.
+
 ## What's new in v0.2
 
 - **Sentence-level citations.** Results now pinpoint the best-matching sentence inside each paragraph, shown as `[P<paragraph>.S<sentence>]`, instead of only naming the paragraph.
@@ -22,7 +26,7 @@ Unlike a chatbot, it never invents an answer. It shows you the exact source text
 
 ### In the browser
 
-Open the [live demo](https://huggingface.co/spaces/sabellahapm8/passage-finder), paste your document (or load a `.txt` / `.md` file), type a question, and click **Find passages**. A sample document is preloaded so you can try it in one click. You can download the results as a Markdown report or as a structured memory note.
+Open the [live demo](https://huggingface.co/spaces/sabellahapm8/passage-finder), paste your document (or load one or more `.txt` / `.md` files to search together), type a question, and click **Find passages**. A sample document is preloaded so you can try it in one click. You can download the results as a Markdown report or as a structured memory note.
 
 ### Command line (Python 3.9+, no dependencies)
 
@@ -45,7 +49,7 @@ Save a traceable memory note instead:
 python3 passage_finder.py sample_document.txt --question "How do I request a refund?" --memory-note
 ```
 
-Options: `--top N` controls how many passages are returned, `--json` outputs machine-readable JSON (including `citation`), `--memory-note` outputs the structured Markdown note, and omitting the file reads the document from stdin.
+Options: `--top N` controls how many passages are returned, `--json` outputs machine-readable JSON (including `citation` and `source`), `--memory-note` outputs the structured Markdown note, several files are searched together with file-named citations, and omitting files reads the document from stdin.
 
 ## How it works
 
@@ -70,7 +74,7 @@ The web demo (`index.html`) implements the same algorithm in plain JavaScript an
 python3 -m unittest -v
 ```
 
-The 14 tests cover ranking correctness, sentence citations, memory-note export, score ordering, top-k limits, and empty/no-match edge cases.
+The 18 tests cover ranking correctness, sentence citations, multi-document search with source-named citations, memory-note export, score ordering, top-k limits, and empty/no-match edge cases.
 
 ## License
 

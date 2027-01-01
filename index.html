@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passage Finder — find the answer inside any document</title>
-<meta name="description" content="Paste a document, ask a question, and get the most relevant passages with paragraph citations. Runs entirely in your browser.">
+<meta name="description" content="Paste a document or load several files, ask a question, and get the most relevant passages with sentence citations. Runs entirely in your browser.">
 <style>
   :root { --bg:#0f1220; --card:#181c30; --ink:#eef0ff; --muted:#a7abd0; --accent:#7c6cff; --accent2:#2dd4bf; --line:#2a2f4d; }
   * { box-sizing:border-box; }
@@ -36,14 +36,14 @@
 <body>
 <main>
   <h1>🔎 Passage Finder</h1>
-  <p class="sub">Paste a document, ask a question, and get the most relevant passages back — each cited to the exact sentence (like [P2.S2]) so you can verify it in the original text. Everything runs locally in your browser; your document is never uploaded.</p>
+  <p class="sub">Paste a document — or load several files and search them together — ask a question, and get the most relevant passages back, each cited to the exact sentence (like [P2.S2], or [notes.txt:P2.S2] across files) so you can verify it in the original text. Everything runs locally in your browser; your document is never uploaded.</p>
 
   <section class="card">
     <label for="doc">1. Your document</label>
     <textarea id="doc"></textarea>
     <p class="hint" id="stats"></p>
-    <label for="file" style="margin-top:14px">…or load a .txt / .md file</label>
-    <input type="file" id="file" accept=".txt,.md,text/plain">
+    <label for="file" style="margin-top:14px">…or load one or more .txt / .md files to search together</label>
+    <input type="file" id="file" accept=".txt,.md,text/plain" multiple>
   </section>
 
   <section class="card">
@@ -86,7 +86,7 @@ Our support team answers email within one business day. For urgent billing quest
 Membership renewals are charged automatically each year unless you cancel before the renewal date. You can cancel at any time from the account settings page, and access continues until the end of the paid period.`;
 
 const $ = id => document.getElementById(id);
-let lastResults = [], lastQuestion = "";
+let lastResults = [], lastQuestion = "", loadedFiles = [];
 
 function tokenize(text) {
   return (text.toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)?/g) || []).filter(t => !STOP.has(t));
@@ -118,8 +118,13 @@ function bestSentence(paragraph, queryTerms) {
   });
   return best;
 }
-function findPassages(doc, question, topK) {
-  const paras = paragraphs(doc), qTerms = tokenize(question);
+function findPassages(docs, question, topK) {
+  // docs: [{name, text}]. IDF spans every paragraph of every document,
+  // so scores are comparable across files. A single unnamed document
+  // keeps the short [P2.S2] citation.
+  const entries = [];
+  docs.forEach(d => paragraphs(d.text).forEach((text, i) => entries.push({ source: d.name, paragraph: i + 1, text })));
+  const paras = entries.map(e => e.text), qTerms = tokenize(question);
   if (!paras.length || !qTerms.length) return [];
   const docTokens = paras.map(tokenize), n = paras.length;
   const df = new Map();
@@ -143,9 +148,9 @@ function findPassages(doc, question, topK) {
     let dot = 0; const shared = [];
     qVec.forEach((v, t) => { if (dVec.has(t)) { dot += v * dVec.get(t); shared.push(t); } });
     const score = dot / (qNorm * dNorm);
-    if (score > 0) { const b = bestSentence(paras[i], qTerms); results.push({ paragraph: i + 1, sentence: b.sentence, sentenceText: b.sentenceText, citation: 'P' + (i + 1) + '.S' + b.sentence, score, text: paras[i], matched: shared.sort() }); }
+    if (score > 0) { const b = bestSentence(paras[i], qTerms); const e = entries[i]; results.push({ source: e.source, paragraph: e.paragraph, sentence: b.sentence, sentenceText: b.sentenceText, citation: (e.source ? e.source + ':' : '') + 'P' + e.paragraph + '.S' + b.sentence, score, text: paras[i], matched: shared.sort() }); }
   });
-  return results.sort((a, b) => b.score - a.score || a.paragraph - b.paragraph).slice(0, topK);
+  return results.sort((a, b) => b.score - a.score || a.source.localeCompare(b.source) || a.paragraph - b.paragraph).slice(0, topK);
 }
 function esc(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function highlight(text, terms) {
@@ -154,19 +159,24 @@ function highlight(text, terms) {
   return out;
 }
 function updateStats() {
+  if (loadedFiles.length) {
+    const paras = loadedFiles.reduce((n, f) => n + paragraphs(f.text).length, 0);
+    $("stats").textContent = "Searching " + loadedFiles.length + " file(s) together: " + loadedFiles.map(f => f.name).join(", ") + " · " + paras + " paragraphs · processed locally, nothing is uploaded. Edit the text above to go back to a single document.";
+    return;
+  }
   const doc = $("doc").value;
   $("stats").textContent = paragraphs(doc).length + " paragraphs · " + doc.trim().split(/\s+/).filter(Boolean).length + " words · processed locally, nothing is uploaded";
 }
 function run() {
   lastQuestion = $("q").value.trim();
-  lastResults = findPassages($("doc").value, lastQuestion, Number($("k").value));
+  lastResults = findPassages(loadedFiles.length ? loadedFiles : [{ name: "", text: $("doc").value }], lastQuestion, Number($("k").value));
   const out = $("out");
   if (!lastResults.length) {
     out.innerHTML = '<div class="result">No matching passages found. Try different keywords from the document.</div>';
     return;
   }
   out.innerHTML = lastResults.map((r, i) =>
-    '<div class="result"><div class="meta"><span><strong>#' + (i + 1) + ' · [' + r.citation + '] Paragraph ' + r.paragraph + ', sentence ' + r.sentence + '</strong></span><span>relevance ' + r.score.toFixed(4) + '</span></div>' +
+    '<div class="result"><div class="meta"><span><strong>#' + (i + 1) + ' · [' + esc(r.citation) + '] ' + (r.source ? esc(r.source) + ', paragraph ' : 'Paragraph ') + r.paragraph + ', sentence ' + r.sentence + '</strong></span><span>relevance ' + r.score.toFixed(4) + '</span></div>' +
     '<div class="bar"><i style="width:' + Math.round(r.score * 100) + '%"></i></div>' +
     '<div><strong>' + highlight(r.sentenceText, r.matched) + '</strong></div><div style="margin-top:8px;color:var(--muted)">' + highlight(r.text, r.matched) + '</div>' +
     '<div class="terms">matched: ' + esc(r.matched.join(", ")) + '</div></div>'
@@ -176,7 +186,7 @@ function report() {
   const lines = ["# Passage Finder report", "", "**Question:** " + lastQuestion, ""];
   if (!lastResults.length) lines.push("No matching passages found.");
   lastResults.forEach((r, i) => {
-    lines.push("## " + (i + 1) + ". [" + r.citation + "] Paragraph " + r.paragraph + ", sentence " + r.sentence + " (relevance " + r.score.toFixed(4) + ")", "", "> " + r.sentenceText, "", "Full paragraph: " + r.text, "", "Matched terms: " + r.matched.join(", "), "");
+    lines.push("## " + (i + 1) + ". [" + r.citation + "] " + (r.source ? r.source + ", paragraph " : "Paragraph ") + r.paragraph + ", sentence " + r.sentence + " (relevance " + r.score.toFixed(4) + ")", "", "> " + r.sentenceText, "", "Full paragraph: " + r.text, "", "Matched terms: " + r.matched.join(", "), "");
   });
   return lines.join("\n");
 }
@@ -185,7 +195,7 @@ function memoryNote() {
   if (!lastResults.length) lines.push("- **Result:** No matching passages found.");
   lastResults.forEach(r => {
     lines.push("", "## [" + r.citation + "]",
-      "- **Citation:** Paragraph " + r.paragraph + ", sentence " + r.sentence,
+      "- **Citation:** " + (r.source ? r.source + ", paragraph " : "Paragraph ") + r.paragraph + ", sentence " + r.sentence,
       "- **Matched terms:** " + r.matched.join(", "),
       "- **Score:** " + r.score.toFixed(4),
       "- **Excerpt:** " + r.sentenceText);
@@ -200,11 +210,13 @@ function downloadText(name, text) {
 }
 $("run").addEventListener("click", run);
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
-$("doc").addEventListener("input", updateStats);
-$("sample").addEventListener("click", () => { $("doc").value = SAMPLE; $("q").value = "How do I request a refund?"; updateStats(); run(); });
-$("file").addEventListener("change", e => {
-  const file = e.target.files[0]; if (!file) return;
-  file.text().then(text => { $("doc").value = text; updateStats(); run(); });
+$("doc").addEventListener("input", () => { loadedFiles = []; updateStats(); });
+$("sample").addEventListener("click", () => { loadedFiles = []; $("doc").value = SAMPLE; $("q").value = "How do I request a refund?"; updateStats(); run(); });
+$("file").addEventListener("change", async e => {
+  const files = [...e.target.files]; if (!files.length) return;
+  loadedFiles = await Promise.all(files.map(async f => ({ name: files.length > 1 ? f.name : "", text: await f.text() })));
+  if (files.length === 1) $("doc").value = loadedFiles[0].text;
+  updateStats(); run();
 });
 $("download").addEventListener("click", () => downloadText("passage-finder-report.md", report()));
 $("memory").addEventListener("click", () => downloadText("memory-note.md", memoryNote()));

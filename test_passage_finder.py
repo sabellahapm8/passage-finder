@@ -2,7 +2,7 @@
 
 import unittest
 
-from passage_finder import find_passages, format_memory_note, split_paragraphs, split_sentences, tokenize
+from passage_finder import find_passages, find_passages_in_documents, format_memory_note, split_paragraphs, split_sentences, tokenize
 
 DOCUMENT = """The city library opens at nine in the morning and closes at eight in the evening on weekdays.
 
@@ -76,6 +76,31 @@ class SentenceCitationTests(unittest.TestCase):
         note = format_memory_note("How do I request a refund?", results)
         for field in ("**Question:**", "[P2.S2]", "**Matched terms:**", "**Score:**", "**Excerpt:**"):
             self.assertIn(field, note)
+
+
+class MultiDocumentTests(unittest.TestCase):
+    DOCS = [
+        ("library.txt", "The city library opens at nine. On Sundays it opens at noon."),
+        ("refunds.txt", "Refunds are available within thirty days. To request a refund, keep your receipt."),
+    ]
+
+    def test_citation_names_the_source_file(self):
+        results = find_passages_in_documents(self.DOCS, "How do I request a refund?")
+        self.assertEqual(results[0].source, "refunds.txt")
+        self.assertEqual(results[0].citation, "refunds.txt:P1.S2")
+
+    def test_paragraph_numbers_restart_per_document(self):
+        results = find_passages_in_documents(self.DOCS, "library Sundays noon refund receipt", top_k=2)
+        self.assertEqual({r.paragraph for r in results}, {1})
+        self.assertEqual({r.source for r in results}, {"library.txt", "refunds.txt"})
+
+    def test_single_unnamed_document_keeps_short_citation(self):
+        results = find_passages_in_documents([("", DOCUMENT)], "How do I request a refund?")
+        self.assertEqual(results[0].citation, "P2.S2")
+
+    def test_memory_note_citation_includes_source(self):
+        results = find_passages_in_documents(self.DOCS, "request a refund")
+        self.assertIn("[refunds.txt:P1.S2]", format_memory_note("request a refund", results))
 
 
 if __name__ == "__main__":

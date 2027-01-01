@@ -38,11 +38,13 @@ class Passage:
     matched_terms: list[str]
     sentence: int = 1  # 1-based sentence number within the paragraph
     sentence_text: str = ""  # the best-matching sentence, verbatim
+    source: str = ""  # document name when searching several documents
 
     @property
     def citation(self) -> str:
-        """Compact, verifiable citation, e.g. ``P2.S1``."""
-        return f"P{self.paragraph}.S{self.sentence}"
+        """Compact, verifiable citation, e.g. ``P2.S1`` or ``notes.txt:P2.S1``."""
+        prefix = f"{self.source}:" if self.source else ""
+        return f"{prefix}P{self.paragraph}.S{self.sentence}"
 
 
 def tokenize(text: str) -> list[str]:
@@ -90,13 +92,29 @@ def split_paragraphs(document: str) -> list[str]:
 
 
 def find_passages(document: str, question: str, top_k: int = 3) -> list[Passage]:
-    """Rank document paragraphs by TF-IDF cosine similarity to the question.
+    """Rank one document's paragraphs; see find_passages_in_documents."""
+    return find_passages_in_documents([("", document)], question, top_k=top_k)
+
+
+def find_passages_in_documents(
+    documents: list[tuple[str, str]], question: str, top_k: int = 3
+) -> list[Passage]:
+    """Rank paragraphs across several named documents for a question.
+
+    ``documents`` is a list of ``(source_name, text)`` pairs. Paragraph
+    numbers restart in each document and citations carry the source name
+    (``notes.txt:P2.S1``). IDF is computed over every paragraph of every
+    document, so scores stay comparable across files instead of each file
+    being scored on its own scale.
 
     Returns at most ``top_k`` passages with a positive score, best first.
-    Returns an empty list when the document or question has no usable terms,
-    or when nothing in the document matches the question.
+    Returns an empty list when there are no usable terms or no match.
     """
-    paragraphs = split_paragraphs(document)
+    entries: list[tuple[str, int, str]] = []  # (source, paragraph no, text)
+    for source, document in documents:
+        for number, paragraph in enumerate(split_paragraphs(document), start=1):
+            entries.append((source, number, paragraph))
+    paragraphs = [text for _, _, text in entries]
     query_terms = tokenize(question)
     if not paragraphs or not query_terms or top_k < 1:
         return []
@@ -139,16 +157,17 @@ def find_passages(document: str, question: str, top_k: int = 3) -> list[Passage]
             sentence_no, sentence_text = best_sentence(paragraphs[index], query_terms)
             results.append(
                 Passage(
-                    paragraph=index + 1,
+                    paragraph=entries[index][1],
                     score=round(score, 4),
                     text=paragraphs[index],
                     matched_terms=sorted(shared),
                     sentence=sentence_no,
                     sentence_text=sentence_text,
+                    source=entries[index][0],
                 )
             )
 
-    results.sort(key=lambda p: (-p.score, p.paragraph))
+    results.sort(key=lambda p: (-p.score, p.source, p.paragraph))
     return results[:top_k]
 
 
@@ -158,8 +177,9 @@ def format_text(question: str, passages: list[Passage]) -> str:
         lines.append("No matching passages found. Try different keywords.")
         return "\n".join(lines)
     for rank, passage in enumerate(passages, start=1):
+        where = f"{passage.source}, paragraph" if passage.source else "Paragraph"
         lines.append(
-            f"{rank}. [{passage.citation}] Paragraph {passage.paragraph}, "
+            f"{rank}. [{passage.citation}] {where} {passage.paragraph}, "
             f"sentence {passage.sentence} "
             f"(score {passage.score:.4f}, matched: {', '.join(passage.matched_terms)})"
         )
@@ -183,7 +203,9 @@ def format_memory_note(question: str, passages: list[Passage]) -> str:
         lines += [
             "",
             f"## [{passage.citation}]",
-            f"- **Citation:** Paragraph {passage.paragraph}, sentence {passage.sentence}",
+            f"- **Citation:** "
+            + (f"{passage.source}, paragraph" if passage.source else "Paragraph")
+            + f" {passage.paragraph}, sentence {passage.sentence}",
             f"- **Matched terms:** {', '.join(passage.matched_terms)}",
             f"- **Score:** {passage.score:.4f}",
             f"- **Excerpt:** {passage.sentence_text or passage.text}",
@@ -195,7 +217,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Find the most relevant passages in a document for a question."
     )
-    parser.add_argument("file", nargs="?", help="Text file to search (default: stdin)")
+    parser.add_argument(
+        "files", nargs="*",
+        help="Text files to search together (default: stdin). "
+        "With several files, citations include the file name.",
+    )
     parser.add_argument("-q", "--question", required=True, help="Your question")
     parser.add_argument("-k", "--top", type=int, default=3, help="Passages to return")
     parser.add_argument("--json", action="store_true", help="Output JSON")
@@ -205,13 +231,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.file:
-        with open(args.file, encoding="utf-8") as handle:
-            document = handle.read()
-    else:
-        document = sys.stdin.read()
+    if args.files:
+        import os
 
-    passages = find_passages(document, args.question, top_k=args.top)
+        documents = []
+        for path in args.files:
+            with open(path, encoding="utf-8") as handle:
+                # A single file keeps the short [P2.S2] citation form;
+                # several files are named so results stay traceable.
+                name = os.path.basename(path) if len(args.files) > 1 else ""
+                documents.append((name, handle.read()))
+        passages = find_passages_in_documents(documents, args.question, top_k=args.top)
+    else:
+        passages = find_passages(sys.stdin.read(), args.question, top_k=args.top)
     if args.memory_note:
         print(format_memory_note(args.question, passages))
     elif args.json:
